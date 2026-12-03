@@ -99,7 +99,11 @@ clip-bootstrap 95% intervals, a paired WER difference, model revision and method
 limits. With `--with-parakeet`, both reports gain a third backend row, and the
 own-voice report adds Parakeet minus Whisper WER with a paired 95% interval
 (negative favors Parakeet). Every backend uses the same resampled clip indices.
-An interval including zero does not resolve a difference. WER/CER are micro
+An interval including zero does not resolve a difference. Add
+`--paired-term-differences` to `own_voice_bench.py` for the same pairs' required-term
+hit-rate differences (candidate minus baseline, total matches/total terms, positive
+favors the candidate) with 95% intervals from the same draws; an interval is
+`n/a` if any draw has no annotated terms. Without the flag the report is unchanged. WER/CER are micro
 averages; terms use total matches/total annotated terms, or `n/a` with no terms.
 No paths, IDs, tags, references, hypotheses or
 failure examples are retained in either report. Backend stdout/stderr and raw
