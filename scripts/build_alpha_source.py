@@ -88,6 +88,7 @@ PUBLIC_TEST_FILES = (
     'tests/test_offline_backup.py',
     'tests/test_repetition_loop.py',
     'tests/test_rename_compat.py',
+    'tests/test_repo_invariants.py',
     'tests/test_runtime_source_manifest.py',
     'tests/test_sealed_release.py',
     'tests/test_silver_lane.py',
