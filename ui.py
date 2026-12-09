@@ -337,7 +337,32 @@ def install_terminate_handler(should_terminate, app=None) -> _AppDelegate:
 def init_app() -> "StatusUI":
     app = AppKit.NSApplication.sharedApplication()
     app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
+    if not stay_runnable_when_swap_runs_out():
+        from scrivo_log import log
+        log("! could not opt out of macOS's out-of-swap pause; "
+            "if Scrivo stops responding, quit it and open it again")
     return StatusUI()
+
+
+PROC_SETPC_NONE = 0  # <sys/proc_info.h>: no action when swap runs out
+
+
+def stay_runnable_when_swap_runs_out() -> bool:
+    """Take this process off the kernel's out-of-swap pause list.
+
+    The first NSApplication.sharedApplication() sets the process's low-swap
+    action to "suspend". When swap runs out, the kernel suspends the process
+    with that action that holds the most compressed memory. An idle Scrivo,
+    its speech model compressed, was that process (2026-11-01, 2026-12-08):
+    it stayed suspended for hours, hotkey and menu bar dead, until killed.
+    With no action set the kernel leaves it running (at worst it kills it,
+    and Scrivo.app's login item starts it again). Call it after
+    sharedApplication(); nothing later sets the action back. Returns
+    whether the kernel took the change."""
+    import ctypes
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+    libproc.proc_setpcontrol.argtypes = [ctypes.c_int]
+    return libproc.proc_setpcontrol(PROC_SETPC_NONE) == 0
 
 
 class StatusUI:
