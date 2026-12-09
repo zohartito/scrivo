@@ -125,7 +125,7 @@ def use_app_icon(icon_path) -> None:
     image = AppKit.NSImage.alloc().initWithContentsOfFile_(str(icon_path)) if icon_path else None
     if image is not None:
         _app_icon["image"] = image
-        AppKit.NSApplication.sharedApplication().setApplicationIconImage_(image)
+        shared_app().setApplicationIconImage_(image)
 
 
 def new_alert():
@@ -157,7 +157,7 @@ class _PermissionWait(AppKit.NSObject):
 
 def notice_dialog(title: str, message: str, *, icon_path=None) -> None:
     """One OK alert before the menu bar exists (Scrivo.app has no terminal)."""
-    app = AppKit.NSApplication.sharedApplication()
+    app = shared_app()
     app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
     use_app_icon(icon_path)
     app.activateIgnoringOtherApps_(True)
@@ -176,7 +176,7 @@ def permission_dialog(title: str, message: str, url: str, *, granted=None, regis
     System Settings" leaves the dialog up, the dialog closes as soon as
     ``granted()`` is true and this returns True; Quit returns False. The main
     thread keeps serving events throughout, so the dialog never freezes."""
-    app = AppKit.NSApplication.sharedApplication()
+    app = shared_app()
     app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
     use_app_icon(icon_path)
     app.activateIgnoringOtherApps_(True)
@@ -335,13 +335,22 @@ def install_terminate_handler(should_terminate, app=None) -> _AppDelegate:
 
 
 def init_app() -> "StatusUI":
-    app = AppKit.NSApplication.sharedApplication()
+    app = shared_app()
     app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
+    return StatusUI()
+
+
+def shared_app():
+    """NSApplication, created if needed, and never left on the kernel's
+    out-of-swap pause list. Every caller in this module goes through here:
+    whichever runs first (the app icon, a startup dialog, the menu bar)
+    creates the app, and AppKit marks the process at that moment."""
+    app = AppKit.NSApplication.sharedApplication()
     if not stay_runnable_when_swap_runs_out():
         from scrivo_log import log
         log("! could not opt out of macOS's out-of-swap pause; "
             "if Scrivo stops responding, quit it and open it again")
-    return StatusUI()
+    return app
 
 
 PROC_SETPC_NONE = 0  # <sys/proc_info.h>: no action when swap runs out
@@ -350,15 +359,17 @@ PROC_SETPC_NONE = 0  # <sys/proc_info.h>: no action when swap runs out
 def stay_runnable_when_swap_runs_out() -> bool:
     """Take this process off the kernel's out-of-swap pause list.
 
-    The first NSApplication.sharedApplication() sets the process's low-swap
-    action to "suspend". When swap runs out, the kernel suspends the process
-    with that action that holds the most compressed memory. An idle Scrivo,
-    its speech model compressed, was that process (2026-11-01, 2026-12-08):
-    it stayed suspended for hours, hotkey and menu bar dead, until killed.
-    With no action set the kernel leaves it running (at worst it kills it,
-    and Scrivo.app's login item starts it again). Call it after
-    sharedApplication(); nothing later sets the action back. Returns
-    whether the kernel took the change."""
+    The first NSApplication.sharedApplication() gives the process the
+    low-swap action "suspend". When swap runs out, the kernel picks the
+    process with the most compressed memory among those with an action and
+    applies its action. An idle Scrivo, its speech model compressed, was
+    picked (2026-11-01, 2026-12-08) and stayed suspended for hours, hotkey
+    and menu bar dead, until killed. Without an action Scrivo keeps running.
+    The kernel can still kill it, if it is the largest process without an
+    action and holds over half the compressed memory; only a Scrivo.app that
+    its login item started comes back from that (KeepAlive). Nothing after
+    sharedApplication() sets the action back. Returns whether the kernel
+    took the change."""
     import ctypes
     libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
     libproc.proc_setpcontrol.argtypes = [ctypes.c_int]

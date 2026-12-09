@@ -356,30 +356,49 @@ class LowSwapPauseTests(unittest.TestCase):
     """2026-12-08: swap ran out and the kernel suspended Scrivo, which stayed
     frozen for nine hours (hotkey tap disabled, menu bar dead) until killed.
     AppKit's first sharedApplication() marks a process "suspend when swap
-    runs out"; init_app must take Scrivo off that list."""
+    runs out"; whichever ui.py call creates the app must take Scrivo off
+    that list."""
 
-    def test_init_app_takes_scrivo_off_the_low_swap_pause_list(self):
-        # A child process: the real NSApplication, without a menu bar item.
-        probe = textwrap.dedent("""
-            import ctypes, os, struct
-            from unittest.mock import patch
-            import ui
+    # Each entry point in a child process of its own, so it is the one that
+    # creates the real NSApplication (no menu bar item, no dialog).
+    PROBE = textwrap.dedent("""
+        import base64, ctypes, os, struct, sys, tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import ui
+        if sys.argv[1] == "init_app":
             with patch.object(ui, "StatusUI", lambda: None):
                 ui.init_app()
-            libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
-            libproc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
-                                             ctypes.c_void_p, ctypes.c_int]
-            info = ctypes.create_string_buffer(136)
-            assert libproc.proc_pidinfo(os.getpid(), 3, 0, info, 136) == 136  # PROC_PIDTBSDINFO
-            print(hex(struct.unpack_from("=I", info.raw, 0)[0] & 0x600))  # PROC_FLAG_PC_MASK
-        """)
-        result = subprocess.run([sys.executable, "-c", probe], cwd=Path(__file__).resolve().parents[1],
+        else:  # Scrivo.app sets its icon before the permission checks and the model load
+            icon = Path(tempfile.mkdtemp()) / "icon.png"
+            icon.write_bytes(base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="))
+            ui.use_app_icon(icon)
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+        libproc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                                         ctypes.c_void_p, ctypes.c_int]
+        info = ctypes.create_string_buffer(136)
+        size = libproc.proc_pidinfo(os.getpid(), 3, 0, info, 136)  # PROC_PIDTBSDINFO
+        if size != 136:
+            sys.exit(f"proc_pidinfo returned {size}")
+        print(hex(struct.unpack_from("=I", info.raw, 0)[0] & 0x600))  # PROC_FLAG_PC_MASK
+    """)
+
+    def low_swap_action_after(self, entry: str) -> str:
+        result = subprocess.run([sys.executable, "-c", self.PROBE, entry],
+                                cwd=Path(__file__).resolve().parents[1],
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
-        # 0x400 is PROC_FLAG_PC_SUSP: the kernel would suspend Scrivo.
-        self.assertEqual(result.stdout.strip(), "0x0")
+        return result.stdout.strip()
 
-    def test_init_app_logs_when_the_kernel_refuses(self):
+    def test_init_app_takes_scrivo_off_the_low_swap_pause_list(self):
+        # 0x400 is PROC_FLAG_PC_SUSP: the kernel would suspend Scrivo.
+        self.assertEqual(self.low_swap_action_after("init_app"), "0x0")
+
+    def test_the_app_icon_at_launch_takes_scrivo_off_the_list_too(self):
+        self.assertEqual(self.low_swap_action_after("use_app_icon"), "0x0")
+
+    def test_shared_app_logs_when_the_kernel_refuses(self):
         with patch("ui.AppKit"), patch("ui.StatusUI", return_value="status"), \
                 patch("ui.stay_runnable_when_swap_runs_out", return_value=False), \
                 patch("scrivo_log.log") as log:
