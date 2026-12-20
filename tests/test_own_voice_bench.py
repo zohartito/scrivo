@@ -73,6 +73,30 @@ class OwnVoiceTests(BenchFixture):
         self.assertIn("Apple first, then Whisper, then Parakeet", own)
         self.assertIn("Parakeet detects language", own)
 
+    def test_paired_term_flag_adds_only_aggregate_deltas(self):
+        for row in self.entries:
+            row["reference"] = "a b c d"
+            row["required_terms"] = ["c", "d"]
+        self.save_manifest()
+        self.apple.transcribe.side_effect = lambda _: "a b x y"
+        self.whisper.side_effect = lambda *_: "a b c x"
+        with patch.object(bench.time, "perf_counter", side_effect=range(40)):
+            self.assertEqual(self.run_own()[0], 0)
+        default_own, default_platform = self.output.read_text(), self.platform.read_text()
+        self.output.unlink()
+        self.platform.unlink()
+        with patch.object(bench.time, "perf_counter", side_effect=range(40)):
+            self.assertEqual(self.run_own(["--paired-term-differences"])[0], 0)
+        own, platform = self.output.read_text(), self.platform.read_text()
+        self.assertNotIn("hit-rate difference", default_own)
+        added = own[own.index("Paired required-term"):own.index("\nLocale")]
+        self.assertEqual(added, "Paired required-term hit-rate difference (Whisper minus Apple): "
+                                "0.500000 [0.500000, 0.500000].\nPositive favors Whisper; negative favors Apple. "
+                                "Total matched/required terms; n/a if any resample lacks annotated terms.\n")
+        self.assertEqual(own.replace(added, ""), default_own)  # everything else, WER included, is unchanged
+        self.assertEqual(platform, default_platform)
+        self.assertNotIn(MARKER, own + platform)
+
     def test_optional_cache_failure_is_redacted_and_dry_run_never_resolves_it(self):
         with patch.object(bench, "parakeet_model_path",
                           side_effect=bench.BenchError("Parakeet is not cached")) as cache:
@@ -177,6 +201,42 @@ class BootstrapTests(unittest.TestCase):
         for row, label in zip(measured, (*bench.BACKENDS, bench.PARAKEET_BACKEND, "fourth"), strict=True):
             row.backend = label
         self.assertIn("Paired WER difference (fourth minus Whisper)", own_voice_bench.own_report(measured, "en-US"))
+
+    @staticmethod
+    def termed(pairs):
+        return BootstrapTests.measurement([evaluate_sample(reference, hypothesis, required_terms=terms)
+                                           for reference, hypothesis, terms in pairs])
+
+    def test_paired_term_differences_are_micro_weighted_and_share_draws(self):
+        # Clip 0 has three terms, clip 1 has one. Apple 1/3 + 1/1 = 2/4; Whisper 3/3 + 0/1 = 3/4.
+        # Micro delta is +0.25; a mean of clip accuracies would give 0.5 - 0.6667 < 0.
+        apple = self.termed([("a b c d", "a z z z", ["a", "b", "c"]), ("x y", "x y", ["x"])])
+        whisper = self.termed([("a b c d", "a b c d", ["a", "b", "c"]), ("x y", "q y", ["x"])])
+        self.assertEqual(own_voice_bench.term_difference(whisper, apple, range(2)), 0.25)
+        self.assertEqual(own_voice_bench.term_difference(whisper, apple, [0, 0]), 1 - 2 / 6)
+        self.assertEqual(own_voice_bench.term_difference(whisper, apple, [1, 1]), -1)
+        plain = own_voice_bench.intervals([apple, whisper], replicates=100)
+        cis, wer, terms = own_voice_bench.intervals([apple, whisper], replicates=100, paired_terms=True)
+        self.assertEqual((cis, wer), plain)  # WER and metric CIs come from the very same draws.
+        # Draw outcomes are {+2/3, +0.25, -1}; independent resampling could reach other values.
+        self.assertEqual(terms, {(1, 0): (-1, 1 - 2 / 6)})
+        self.assertEqual(terms, own_voice_bench.intervals([apple, whisper], replicates=100, paired_terms=True)[2])
+
+    def test_paired_term_report_labels_and_zero_denominator_draws(self):
+        apple = self.termed([("a b", "a x", ["a", "b"]), ("c", "c", [])])
+        whisper = self.termed([("a b", "a b", ["a", "b"]), ("c", "c", [])])
+        parakeet = self.termed([("a b", "x x", ["a", "b"]), ("c", "c", [])])
+        measured = [apple, whisper, parakeet]
+        for row, label in zip(measured, (*bench.BACKENDS, bench.PARAKEET_BACKEND), strict=True):
+            row.backend = label
+        _, _, terms = own_voice_bench.intervals(measured, replicates=100, paired_terms=True)
+        self.assertEqual(terms, {(1, 0): None, (2, 1): None})  # a draw of clip 1 only has no terms
+        report = own_voice_bench.own_report(measured, "en-US", paired_term_differences=True)
+        self.assertIn("Paired required-term hit-rate difference (Whisper minus Apple): 0.500000 n/a.\n"
+                      "Positive favors Whisper; negative favors Apple.", report)
+        self.assertIn("Paired required-term hit-rate difference (Parakeet minus Whisper): -1.000000 n/a.\n"
+                      "Positive favors Parakeet; negative favors Whisper.", report)
+        self.assertNotIn("hit-rate difference", own_voice_bench.own_report(measured, "en-US"))
 
     def test_unpaired_or_empty_bootstrap_is_refused(self):
         first = self.measurement([evaluate_sample("a", "a"), evaluate_sample("b", "b")])

@@ -25,13 +25,22 @@ def statistics_for(result, indices):
     )
 
 
-def intervals(measurements, *, replicates=BOOTSTRAP_REPLICATES):
+def term_difference(candidate, baseline, indices):
+    """Candidate-minus-baseline required-term hit rate, micro-weighted; None without terms."""
+    first = statistics_for(candidate, indices)[2]
+    second = statistics_for(baseline, indices)[2]
+    return None if first is None or second is None else first - second
+
+
+def intervals(measurements, *, replicates=BOOTSTRAP_REPLICATES, paired_terms=False):
     """Paired clip resampling, percentile 95% CIs; no normal approximation.
 
     Use the same draw for every backend. Terms have no interval if any draw has
     no required terms, rather than silently conditioning on term-bearing draws.
     Return metric CIs and WER-difference CIs keyed by (candidate, baseline) index:
-    Whisper minus Apple, then each optional backend minus Whisper.
+    Whisper minus Apple, then each optional backend minus Whisper. With
+    paired_terms, also return required-term hit-rate difference CIs from the
+    same draws and pairs (n/a if any draw has no annotated terms).
     """
     if len(measurements) < 2:
         raise ValueError("Bootstrap requires at least two paired backends.")
@@ -42,6 +51,7 @@ def intervals(measurements, *, replicates=BOOTSTRAP_REPLICATES):
     draws = [[[] for _ in range(4)] for _ in measurements]
     pairs = [(1, 0)] + [(index, 1) for index in range(2, len(measurements))]
     differences = {pair: [] for pair in pairs}
+    term_differences = {pair: [] for pair in pairs}
     for _ in range(replicates):
         indices = [rng.randrange(n) for _ in range(n)]
         values = [statistics_for(result, indices) for result in measurements]
@@ -50,6 +60,9 @@ def intervals(measurements, *, replicates=BOOTSTRAP_REPLICATES):
                 metric.append(value)
         for (candidate, baseline), paired in differences.items():
             paired.append(values[candidate][0] - values[baseline][0])
+            first, second = values[candidate][2], values[baseline][2]
+            term_differences[(candidate, baseline)].append(
+                None if first is None or second is None else first - second)
 
     def percentile(values):
         if any(value is None for value in values):
@@ -57,16 +70,22 @@ def intervals(measurements, *, replicates=BOOTSTRAP_REPLICATES):
         ordered = sorted(values)
         return ordered[int(.025 * (replicates - 1))], ordered[int(.975 * (replicates - 1))]
 
-    return ([[percentile(metric) for metric in model] for model in draws],
-            {pair: percentile(values) for pair, values in differences.items()})
+    result = ([[percentile(metric) for metric in model] for model in draws],
+              {pair: percentile(values) for pair, values in differences.items()})
+    if paired_terms:
+        return (*result, {pair: percentile(values) for pair, values in term_differences.items()})
+    return result
 
 
 def interval_text(value):
     return "n/a" if value is None else f"[{bench.number(value[0])}, {bench.number(value[1])}]"
 
 
-def own_report(measurements, locale):
-    cis, difference_cis = intervals(measurements)
+def own_report(measurements, locale, *, paired_term_differences=False):
+    if paired_term_differences:
+        cis, difference_cis, term_cis = intervals(measurements, paired_terms=True)
+    else:
+        (cis, difference_cis), term_cis = intervals(measurements), {}
     rows = []
     for result, model_cis in zip(measurements, cis, strict=True):
         point = statistics_for(result, range(len(result.samples)))
@@ -85,6 +104,14 @@ def own_report(measurements, locale):
             f"{bench.number(difference)} {interval_text(ci)}.\n"
             f"Negative favors {names[candidate]}; positive favors {names[baseline]}. "
             "An interval including zero does not resolve a difference.\n")
+        if (candidate, baseline) in term_cis:
+            delta = term_difference(measurements[candidate], measurements[baseline],
+                                    range(len(measurements[candidate].samples)))
+            comparisons.append(
+                f"Paired required-term hit-rate difference ({names[candidate]} minus {names[baseline]}): "
+                f"{'n/a' if delta is None else bench.number(delta)} {interval_text(term_cis[(candidate, baseline)])}.\n"
+                f"Positive favors {names[candidate]}; negative favors {names[baseline]}. "
+                "Total matched/required terms; n/a if any resample lacks annotated terms.\n")
     has_parakeet = any(result.backend == bench.PARAKEET_BACKEND for result in measurements)
     parakeet_method = ("Parakeet uses LocalParakeet's load/decode recipe on float arrays from the same untrimmed WAVs; "
                        "Parakeet detects language without a locale hint. " if has_parakeet else "")
@@ -124,6 +151,8 @@ def main(argv=None):
     parser = bench.parser("Produce own-voice and platform aggregate reports from the same recognition pass.")
     parser.add_argument("--out", required=True, metavar="OWN_REPORT")
     parser.add_argument("--platform-out", required=True, metavar="PLATFORM_REPORT")
+    parser.add_argument("--paired-term-differences", action="store_true",
+                        help="Add paired required-term hit-rate differences with 95%% intervals")
     args = parser.parse_args(argv)
     try:
         targets = bench.check_outputs([args.out, args.platform_out])
@@ -136,7 +165,7 @@ def main(argv=None):
         cache = args.cache_dir or Path(args.manifest).expanduser().resolve().parent / "models"
         measured = bench.measure(rows, locale=args.locale, cache_dir=cache, with_parakeet=args.with_parakeet)
         platform = bench.platform_report(measured)
-        own = own_report(measured, args.locale)
+        own = own_report(measured, args.locale, paired_term_differences=args.paired_term_differences)
         bench.write_reports([(targets[0], own), (targets[1], platform)])
         print(platform, end="")
         print("Wrote both aggregate reports from the same recognition pass.")

@@ -83,7 +83,7 @@ Use one language per run. Never use a recognizer output as the reference.
 After all 10–30 references are complete:
 
 ```sh
-.venv-bench/bin/python scripts/own_voice_bench.py "$HOME/ScrivoBench/manifest.jsonl" --out "$HOME/ScrivoBench/results/own-voice.md" --platform-out "$HOME/ScrivoBench/results/platform-baseline.md"
+.venv-bench/bin/python scripts/own_voice_bench.py "$HOME/ScrivoBench/manifest.jsonl" --paired-term-differences --out "$HOME/ScrivoBench/results/own-voice.md" --platform-out "$HOME/ScrivoBench/results/platform-baseline.md"
 ```
 
 Add `--dry-run` to validate first without recognition, permissions or output
@@ -99,8 +99,16 @@ clip-bootstrap 95% intervals, a paired WER difference, model revision and method
 limits. With `--with-parakeet`, both reports gain a third backend row, and the
 own-voice report adds Parakeet minus Whisper WER with a paired 95% interval
 (negative favors Parakeet). Every backend uses the same resampled clip indices.
-An interval including zero does not resolve a difference. WER/CER are micro
-averages; terms use total matches/total annotated terms, or `n/a` with no terms.
+An interval including zero does not resolve a difference.
+
+The command above includes `--paired-term-differences`. It reports each pair's
+required-term hit-rate difference (candidate minus baseline, total matches
+divided by total terms). Positive values favor the candidate. The 95% interval
+uses the same draws and is `n/a` if any draw has no annotated terms. Omit the
+flag to keep the original own-voice report. The platform report is unchanged.
+
+WER and CER use micro averages. Term hit rates use total matches divided by
+total annotated terms, or `n/a` with no terms.
 No paths, IDs, tags, references, hypotheses or
 failure examples are retained in either report. Backend stdout/stderr and raw
 exceptions are suppressed, including native console output.
