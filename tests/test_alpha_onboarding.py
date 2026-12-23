@@ -686,7 +686,7 @@ class AppLogRotationTests(unittest.TestCase):
 class TelemetryTests(unittest.TestCase):
     def test_n37_importing_scrivo_turns_hub_telemetry_off(self):
         environment = {key: value for key, value in os.environ.items()
-                       if key not in {"HF_HUB_DISABLE_TELEMETRY", "DISABLE_TELEMETRY"}}
+                       if key not in {"HF_HUB_DISABLE_TELEMETRY", "DISABLE_TELEMETRY", "DO_NOT_TRACK"}}
         with tempfile.TemporaryDirectory(dir=ROOT.parent) as data:
             environment["SCRIVO_DATA_DIR"] = data
             result = subprocess.run(

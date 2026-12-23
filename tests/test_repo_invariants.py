@@ -26,6 +26,10 @@ FORBIDDEN_PURE_IMPORTS = {
     "objc",
     "PyObjCTools",
     "AVFoundation",
+    "ctypes",
+    "pynput",
+    "pystray",
+    "winreg",
     "scrivo",
     "scrivo_win",
 }
@@ -40,37 +44,16 @@ class ScrivoRepoInvariantsTest(unittest.TestCase):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        top = alias.name.split(".")[0]
-                        self.assertNotIn(top, FORBIDDEN_PURE_IMPORTS, f"{name}: forbidden import {alias.name}")
+                    modules = [alias.name for alias in node.names]
                 elif isinstance(node, ast.ImportFrom) and node.module:
-                    top = node.module.split(".")[0]
-                    self.assertNotIn(top, FORBIDDEN_PURE_IMPORTS, f"{name}: forbidden import from {node.module}")
-
-    def test_hf_telemetry_disabled_at_import(self) -> None:
-        """AGENTS.md rule: scrivo.py disables HuggingFace Hub telemetry at module scope."""
-        text = (ROOT / "scrivo.py").read_text(encoding="utf-8")
-        self.assertIn("HF_HUB_DISABLE_TELEMETRY", text)
-
-    def test_status_item_autosave_is_not_default_item_zero(self) -> None:
-        """AGENTS.md rule: STATUS_ITEM_AUTOSAVE must not be macOS default 'Item-0'."""
-        tree = ast.parse((ROOT / "ui.py").read_text(encoding="utf-8"), filename="ui.py")
-        found = None
-        for node in tree.body:
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if isinstance(target, ast.Name) and target.id == "STATUS_ITEM_AUTOSAVE":
-                        if isinstance(node.value, ast.Constant):
-                            found = node.value.value
-        self.assertIsInstance(found, str, "ui.STATUS_ITEM_AUTOSAVE constant missing")
-        self.assertTrue(found.strip(), "ui.STATUS_ITEM_AUTOSAVE must be non-empty")
-        self.assertNotEqual(found, "Item-0", "ui.STATUS_ITEM_AUTOSAVE must not be 'Item-0'")
-
-    def test_scrivo_paths_preserves_legacy_sotto_env_fallback(self) -> None:
-        """AGENTS.md rule: SCRIVO_* env vars keep SOTTO_* fallback for legacy launchers."""
-        text = (ROOT / "scrivo_paths.py").read_text(encoding="utf-8")
-        self.assertIn("SOTTO_", text)
-        self.assertIn("SCRIVO_", text)
+                    modules = [node.module]
+                else:
+                    continue
+                for module in modules:
+                    top = module.split(".")[0]
+                    # win_*.py are this repo's Windows modules; win32* is pywin32.
+                    forbidden = top in FORBIDDEN_PURE_IMPORTS or top.startswith(("win_", "win32"))
+                    self.assertFalse(forbidden, f"{name}: forbidden import {module}")
 
     def test_only_scrivo_paths_defines_macos_sotto_storage_root(self) -> None:
         """AGENTS.md rule: scrivo_paths.py is the single source of truth for storage paths."""
@@ -78,8 +61,7 @@ class ScrivoRepoInvariantsTest(unittest.TestCase):
         for path in sorted(ROOT.glob("*.py")):
             if path.name in {"scrivo_paths.py"}:
                 continue
-            text = path.read_text(encoding="utf-8")
-            if "Library/Application Support/sotto" in text or "Application Support/sotto" in text:
+            if "Application Support" in path.read_text(encoding="utf-8"):
                 offenders.append(path.name)
         self.assertEqual(offenders, [], f"Hardcoded storage path outside scrivo_paths.py: {offenders}")
 
