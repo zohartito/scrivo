@@ -22,9 +22,13 @@ concurrency:
 
 jobs:
   macos:
-    name: Unit tests (macOS)
+    name: Unit tests (macOS, part ${{ matrix.part }} of 3)
     runs-on: macos-15
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,7 +51,19 @@ jobs:
       - name: Unit tests
         env:
           SCRIVO_DATA_DIR: ${{ runner.temp }}/scrivo-data
-        run: venv-alpha/bin/python -m unittest discover -s tests
+          # Some tests import a neighbour by its short name; it may be in another part.
+          PYTHONPATH: tests
+          PART: ${{ matrix.part }}
+        # Part 1 is test_silver_lane, almost half of the suite's time. Parts 2 and 3
+        # take turns with all other files, so a new test file always lands in one of
+        # them. test_00_hermetic comes first in each part, as in a full run.
+        run: |
+          files=$(cd tests && ls test_*.py | sed 's/\.py$//' | awk -v part="$PART" '
+            $0 == "test_00_hermetic" { next }
+            $0 == "test_silver_lane" { if (part == 1) print "tests." $0; next }
+            { n++ } part == 2 + n % 2 { print "tests." $0 }')
+          test -n "$files"  # an empty list would pass without testing anything
+          venv-alpha/bin/python -m unittest tests.test_00_hermetic $files
 
   windows:
     name: Unit tests (Windows)
