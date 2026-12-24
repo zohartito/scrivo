@@ -3,7 +3,10 @@ from __future__ import annotations
 import unittest
 from unittest.mock import MagicMock, patch
 
+import subprocess
 import sys
+import textwrap
+from pathlib import Path
 
 if sys.platform != "darwin":
     raise unittest.SkipTest("AppKit-only UI — macOS-only in v1")
@@ -347,6 +350,62 @@ class TerminateRequestTests(unittest.TestCase):
         with patch("ui.AppKit.NSApp") as app:
             status.set_terminate_handler(lambda: True)
         app.setDelegate_.assert_called_once_with(status._app_delegate)
+
+
+class LowSwapPauseTests(unittest.TestCase):
+    """2026-12-08: swap ran out and the kernel suspended Scrivo, which stayed
+    frozen for nine hours (hotkey tap disabled, menu bar dead) until killed.
+    AppKit's first sharedApplication() marks a process "suspend when swap
+    runs out"; whichever ui.py call creates the app must take Scrivo off
+    that list."""
+
+    # Each entry point in a child process of its own, so it is the one that
+    # creates the real NSApplication (no menu bar item, no dialog).
+    PROBE = textwrap.dedent("""
+        import base64, ctypes, os, struct, sys, tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import ui
+        if sys.argv[1] == "init_app":
+            with patch.object(ui, "StatusUI", lambda: None):
+                ui.init_app()
+        else:  # Scrivo.app sets its icon before the permission checks and the model load
+            icon = Path(tempfile.mkdtemp()) / "icon.png"
+            icon.write_bytes(base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="))
+            ui.use_app_icon(icon)
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+        libproc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                                         ctypes.c_void_p, ctypes.c_int]
+        info = ctypes.create_string_buffer(136)
+        size = libproc.proc_pidinfo(os.getpid(), 3, 0, info, 136)  # PROC_PIDTBSDINFO
+        if size != 136:
+            sys.exit(f"proc_pidinfo returned {size}")
+        print(hex(struct.unpack_from("=I", info.raw, 0)[0] & 0x600))  # PROC_FLAG_PC_MASK
+    """)
+
+    def low_swap_action_after(self, entry: str) -> str:
+        result = subprocess.run([sys.executable, "-c", self.PROBE, entry],
+                                cwd=Path(__file__).resolve().parents[1],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_init_app_takes_scrivo_off_the_low_swap_pause_list(self):
+        # 0x400 is PROC_FLAG_PC_SUSP: the kernel would suspend Scrivo.
+        self.assertEqual(self.low_swap_action_after("init_app"), "0x0")
+
+    def test_the_app_icon_at_launch_takes_scrivo_off_the_list_too(self):
+        self.assertEqual(self.low_swap_action_after("use_app_icon"), "0x0")
+
+    def test_shared_app_logs_when_the_kernel_refuses(self):
+        with patch("ui.AppKit"), patch("ui.StatusUI", return_value="status"), \
+                patch("ui.stay_runnable_when_swap_runs_out", return_value=False), \
+                patch("scrivo_log.log") as log:
+            import ui
+            self.assertEqual(ui.init_app(), "status")
+        log.assert_called_once()
+        self.assertIn("pause", log.call_args.args[0])
 
 
 if __name__ == "__main__":
