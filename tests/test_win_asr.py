@@ -182,6 +182,35 @@ class ResolveModelDirTest(unittest.TestCase):
             self._resolve(offline=False, download=download, model="org/unpinned")
         download.assert_not_called()
 
+    def test_default_download_disables_hub_telemetry(self) -> None:
+        for initial in (None, "0"):
+            with self.subTest(initial=initial), tempfile.TemporaryDirectory() as temporary, \
+                    mock.patch.dict(sys.modules), mock.patch.dict(os.environ), \
+                    mock.patch.object(sys, "path", [temporary, *sys.path]):
+                if initial is None:
+                    os.environ.pop("HF_HUB_DISABLE_TELEMETRY", None)
+                else:
+                    os.environ["HF_HUB_DISABLE_TELEMETRY"] = initial
+                for name in [key for key in sys.modules if key == "huggingface_hub"
+                             or key.startswith("huggingface_hub.")]:
+                    sys.modules.pop(name, None)
+                cache = Path(temporary) / "hf"
+                snapshot = win_asr.snapshot_dir(cache, TURBO, TURBO_SHA)
+                (Path(temporary) / "huggingface_hub.py").write_text(
+                    "import os\n"
+                    "from pathlib import Path\n"
+                    "seen = [os.environ.get('HF_HUB_DISABLE_TELEMETRY')]\n"
+                    "def snapshot_download(**kwargs):\n"
+                    f"    target = Path({str(snapshot)!r})\n"
+                    "    target.mkdir(parents=True, exist_ok=True)\n"
+                    f"    for name in {win_asr.MODEL_FILES!r}:\n"
+                    "        (target / name).write_bytes(b'x')\n"
+                    "    seen.append(kwargs['repo_id'])\n"
+                    "    return str(target)\n")
+                resolved = win_asr.resolve_model_dir(TURBO, cache_dir=cache, offline=False, log=self.logs.append)
+                self.assertEqual(resolved, snapshot)
+                self.assertEqual(sys.modules["huggingface_hub"].seen, ["1", TURBO])
+
 
 class DeviceSelectionTest(unittest.TestCase):
     def test_cli_beats_environment_and_blank_means_auto(self) -> None:

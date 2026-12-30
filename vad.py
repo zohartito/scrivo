@@ -42,7 +42,11 @@ def _get_session():
             raise FileNotFoundError("optional Silero VAD model is not installed")
         if hashlib.sha256(MODEL_PATH.read_bytes()).hexdigest() != MODEL_SHA256:
             raise FileNotFoundError("Silero VAD model does not match the pinned v6.2")
+        # No telemetry (README): onnxruntime's Mac build reports to Microsoft unless
+        # this is set before it loads; its Windows build only knows the call below.
+        os.environ["ORT_DISABLE_TELEMETRY"] = "1"
         import onnxruntime as ort
+        ort.disable_telemetry_events()
         _session = ort.InferenceSession(str(MODEL_PATH),
                                         providers=["CPUExecutionProvider"])
     return _session

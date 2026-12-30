@@ -143,6 +143,7 @@ def resolve_model_dir(model: str, *, cache_dir: Path, offline: bool,
             "it, or point SCRIVO_HF_HOME at the folder that already holds it.")
     if download is None:
         os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+        os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
         from huggingface_hub import snapshot_download as download
     log(f"downloading {repo}@{revision[:12]} into {cache_dir} "
         "(first run only; the large-v3 models are 1.6–3.1 GB) ...")

@@ -68,6 +68,35 @@ class SileroInstallTests(unittest.TestCase):
                     vad.install(target, fetch=lambda: calls.append(1) or good, allow_download=False)
                 self.assertEqual(calls, [])
 
+    def test_usage_reports_are_off_before_the_library_loads(self):
+        """onnxruntime sent Microsoft four reports after one start of Scrivo (2026-12-24). Its Mac build
+        reads the variable once, while it loads; its Windows build only knows the call."""
+        import hashlib
+        import os
+        import sys
+        import tempfile
+        from pathlib import Path
+        import vad
+        for initial in (None, "0"):
+            with self.subTest(initial=initial), tempfile.TemporaryDirectory() as temporary, \
+                    unittest.mock.patch.dict(sys.modules), unittest.mock.patch.dict(os.environ), \
+                    unittest.mock.patch.object(sys, "path", [temporary, *sys.path]):
+                if initial is None:
+                    os.environ.pop("ORT_DISABLE_TELEMETRY", None)
+                else:
+                    os.environ["ORT_DISABLE_TELEMETRY"] = initial
+                sys.modules.pop("onnxruntime", None)
+                (Path(temporary) / "onnxruntime.py").write_text(
+                    "import os\n"
+                    "seen = [os.environ.get('ORT_DISABLE_TELEMETRY')]\n"
+                    "disable_telemetry_events = lambda: seen.append('call')\n"
+                    "InferenceSession = lambda *_args, **_options: seen.append('session') or seen\n")
+                model = Path(temporary) / "model.onnx"
+                model.write_bytes(b"pinned model bytes")
+                with unittest.mock.patch.multiple(vad, _session=None, MODEL_PATH=model,
+                                                  MODEL_SHA256=hashlib.sha256(model.read_bytes()).hexdigest()):
+                    self.assertEqual(vad._get_session(), ["1", "call", "session"])
+
 
 if __name__ == "__main__":
     unittest.main()
