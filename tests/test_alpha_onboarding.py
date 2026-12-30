@@ -695,6 +695,52 @@ class TelemetryTests(unittest.TestCase):
                 cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
         self.assertEqual(result.stdout.strip().splitlines()[-1:], ["True"], result.stderr[-800:])
 
+    def test_importing_scrivo_turns_onnxruntime_telemetry_off(self):
+        for initial in (None, "0"):
+            with self.subTest(initial=initial):
+                environment = {key: value for key, value in os.environ.items()
+                               if key != "ORT_DISABLE_TELEMETRY"}
+                if initial is not None:
+                    environment["ORT_DISABLE_TELEMETRY"] = initial
+                with tempfile.TemporaryDirectory(dir=ROOT.parent) as data:
+                    environment["SCRIVO_DATA_DIR"] = data
+                    result = subprocess.run(
+                        [sys.executable, "-c",
+                         "import os, sys, scrivo; "
+                         "print(os.environ.get('ORT_DISABLE_TELEMETRY'), 'onnxruntime' in sys.modules)"],
+                        cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stderr[-800:])
+                self.assertEqual(result.stdout.strip().splitlines()[-1:], ["1 False"], result.stderr[-800:])
+
+    @unittest.skipUnless(sys.platform == "darwin", "sandbox-exec and onnxruntime's uploader are macOS")
+    def test_voice_detection_starts_without_trying_the_network(self):
+        """ZOH-1003, with the real onnxruntime on its own toy model: no audio, and nothing can leave,
+        because macOS refuses the network and kills the process for trying. Without the opt-out the
+        library also writes a device ID and an event database into the (temporary) home folder."""
+        probe = ("import hashlib, importlib.util, pathlib, numpy, vad\n"
+                 "toy = pathlib.Path(importlib.util.find_spec('onnxruntime').origin).parent / 'datasets/mul_1.onnx'\n"
+                 "vad.MODEL_PATH, vad.MODEL_SHA256 = toy, hashlib.sha256(toy.read_bytes()).hexdigest()\n"
+                 "session = vad._get_session()\n"
+                 "entry = session.get_inputs()[0]\n"
+                 "session.run(None, {entry.name: numpy.ones(entry.shape, numpy.float32)})\n"
+                 "print('ran')\n")
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            rules = ('(version 1)(allow default)(deny network*)(deny network-outbound (with send-signal SIGKILL))'
+                     '(deny mach-lookup (global-name "com.apple.dnssd.service")'
+                     ' (global-name "com.apple.nsurlsessiond"))'
+                     f'(deny file-write*)(allow file-write* (subpath "{home}") (literal "/dev/null"))')
+            environment = {key: value for key, value in os.environ.items() if key != "ORT_DISABLE_TELEMETRY"}
+            environment.update(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(home),
+                               SCRIVO_DATA_DIR=str(home / "data"), PYTHONDONTWRITEBYTECODE="1")
+            result = subprocess.run(["/usr/bin/sandbox-exec", "-p", rules, sys.executable, "-c", probe],
+                                    cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120)
+            if "sandbox_apply" in result.stderr:
+                self.skipTest("already inside a sandbox, which cannot start another")
+            self.assertEqual((result.returncode, result.stdout), (0, "ran\n"), result.stderr[-800:])
+            self.assertEqual([path.name for path in home.rglob("*")
+                              if "onnxruntime" in path.name or "Microsoft" in path.parts], [])
+
 
 class SetupCommandTests(unittest.TestCase):
     def test_n42_setup_for_parakeet_also_installs_voice_detection(self):

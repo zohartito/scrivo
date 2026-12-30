@@ -109,8 +109,10 @@ SCRIVO_HF_HOME = MODEL_CACHE_DIR
 os.environ["HF_HOME"] = str(SCRIVO_HF_HOME)
 os.environ["HF_HUB_CACHE"] = str(SCRIVO_HF_HOME / "hub")
 # No telemetry (README): the Hub client otherwise adds the torch version and
-# the calling agent to the user agent of every model download.
+# the calling agent to the user agent of every model download, and
+# onnxruntime's non-Windows builds report to Microsoft unless set before load.
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 
 def glossary_source(explicit: str | None) -> Path | None:
